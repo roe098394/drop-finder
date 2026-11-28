@@ -189,24 +189,34 @@
   function keyActivate(fn){ return function(e){ if(e.key==='Enter'||e.key===' '){ e.preventDefault(); fn(); } }; }
 
   // ---- getAddress.io ----
+  // Parse a response; on any non-200, throw an Error carrying the real status + API message.
+  function apiJSON(r){
+    if(r.status===200) return r.json();
+    return r.text().then(function(body){
+      var msg='';
+      try{ var p=JSON.parse(body); msg=p.detail||p.Message||p.message||p.title||''; }catch(e){ msg=body; }
+      var err=new Error((msg||r.statusText||'').toString().slice(0,300));
+      err.status=r.status;
+      throw err;
+    });
+  }
+  function showApiError(err){
+    var head=err&&err.status ? 'Address service error '+err.status : 'Could not reach the address service';
+    var detail=err&&err.message ? esc(err.message) : 'Check your signal and try again.';
+    showEmpty('<b>'+esc(head)+'</b><br>'+detail);
+  }
+
   function autocomplete(term){
     var reqId=++lastReqId;
     showLoading('Finding addresses for “'+esc(term)+'”…');
-    fetch(AC+encodeURIComponent(term)+'?api-key='+API_KEY+'&top=6').then(function(r){
-      if(r.status===401||r.status===403) throw new Error('key');
-      if(r.status===429) throw new Error('rate');
-      if(!r.ok) throw new Error('http'+r.status);
-      return r.json();
-    }).then(function(j){
+    fetch(AC+encodeURIComponent(term)+'?api-key='+API_KEY+'&top=6').then(apiJSON).then(function(j){
       if(reqId!==lastReqId) return;
       var sugg=(j&&j.suggestions)||[];
       if(!sugg.length){ showEmpty('No addresses found for “'+esc(term)+'”.<br>Check the postcode, or type more of the address.'); return; }
       renderSuggestions(sugg);
     }).catch(function(err){
       if(reqId!==lastReqId) return;
-      if(err.message==='key'){ showEmpty('The address key was rejected. Tell Claude so it can check the key.'); }
-      else if(err.message==='rate'){ showEmpty('Too many searches at once — wait a few seconds and try again.'); }
-      else { showEmpty('Could not reach the address service. Check your signal and try again.'); }
+      showApiError(err);
     });
   }
 
@@ -230,10 +240,7 @@
   function pickSuggestion(s){
     var reqId=++lastReqId;
     showLoading('Getting exact location…');
-    fetch(GET+encodeURIComponent(s.id)+'?api-key='+API_KEY).then(function(r){
-      if(!r.ok) throw new Error('http'+r.status);
-      return r.json();
-    }).then(function(j){
+    fetch(GET+encodeURIComponent(s.id)+'?api-key='+API_KEY).then(apiJSON).then(function(j){
       if(reqId!==lastReqId) return;
       var lat=parseFloat(j.latitude), lon=parseFloat(j.longitude);
       if(!isFinite(lat)||!isFinite(lon)){ showEmpty('That address has no map point on record. Try the one next door, or the postcode.'); return; }
@@ -243,9 +250,9 @@
       openDetail({lat:lat, lon:lon, t1:line, t2:rest||j.postcode||''});
       // return to the list behind the sheet
       renderLast(s);
-    }).catch(function(){
+    }).catch(function(err){
       if(reqId!==lastReqId) return;
-      showEmpty('Could not fetch that location. Try again, or pick another address.');
+      showApiError(err);
     });
   }
   var lastSuggList=null;
