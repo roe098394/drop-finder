@@ -95,6 +95,8 @@
   .sub{flex:1;text-align:center;font-family:var(--font-ui);font-weight:700;font-size:13px;
     padding:11px;border-radius:11px;background:var(--panel-2);color:var(--ink);border:1.5px solid var(--line);cursor:pointer;text-decoration:none}
   .focusable:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+  .credits{font-size:10.5px;line-height:1.45;color:var(--ink-soft);padding:10px 16px calc(14px + env(safe-area-inset-bottom));
+    border-top:1px solid var(--line);background:var(--panel);flex:none}
 </style>
 </head>
 <body>
@@ -110,12 +112,19 @@
       placeholder="Postcode or town — e.g. NE12 9QL">
     <button id="clearBtn" class="clearbtn focusable" title="Clear">✕</button>
   </div>
-  <div class="hint" id="hint">Type a postcode or town, then tap a result for its pin (postcode centre).</div>
+  <div class="hint" id="hint">Type a postcode or town. In covered areas every door gets an exact pin; elsewhere, the postcode centre.</div>
 </header>
 
 <main>
   <div id="results"></div>
 </main>
+
+<footer class="credits" id="credits">
+  Exact door pins (covered areas) use UK open data: Contains OS data © Crown copyright &amp; database right 2026 ·
+  Contains Royal Mail data © Royal Mail copyright &amp; database right 2026 ·
+  Source: Office for National Statistics, Open Government Licence v3.0.
+  Elsewhere pins mark the postcode centre (postcodes.io).
+</footer>
 
 <section id="sheet" aria-hidden="true">
   <div class="sheet-head">
@@ -156,6 +165,22 @@
   var lastReqId = 0;
   var debounceTimer = null;
   var RECENTS_KEY = 'dropfinder.recents.v2';
+  var clusterLayer = null;   // Leaflet layer holding all door pins for a postcode
+  var currentPc = null;      // postcode whose doors are currently shown
+
+  // ---- covered-area door data (OS Open UPRN + ONSUD, built offline, served as static JSON) ----
+  var covered = null;
+  var coveredReady = fetch('data/uprn/index.json').then(function(r){ return r.ok?r.json():null; })
+      .then(function(j){ covered=j; return j; }).catch(function(){ covered=null; return null; });
+  var distCache = {};
+  function loadDistrict(d){
+    if(Object.prototype.hasOwnProperty.call(distCache,d)) return Promise.resolve(distCache[d]);
+    return fetch('data/uprn/'+encodeURIComponent(d)+'.json').then(function(r){ return r.ok?r.json():null; })
+      .then(function(j){ distCache[d]=j; return j; }).catch(function(){ distCache[d]=null; return null; });
+  }
+  function normPc(t){ t=(t||'').toUpperCase().replace(/\s+/g,''); return t.length>3 ? t.slice(0,-3)+' '+t.slice(-3) : t; }
+  function outcodeOf(pc){ return pc.split(' ')[0]; }
+  function isCovered(d){ return !!(covered && covered.districts && Object.prototype.hasOwnProperty.call(covered.districts,d)); }
 
   function esc(s){ return (s||'').replace(/[&<>"]/g,function(c){
     return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]; }); }
@@ -174,7 +199,7 @@
   }
   function renderRecents(){
     var r=getRecents();
-    if(!r.length){ showEmpty('Type a postcode (e.g. <b>NE12 9QL</b>) or a town,<br>then tap a result for its pin and a drive-there button.<br>Pins mark the centre of the postcode.<br><br>Recent drops will show here.'); return; }
+    if(!r.length){ showEmpty('Type a postcode (e.g. <b>NE12 9QL</b>) or a town,<br>then tap a result for its pin and a drive-there button.<br>In covered areas, every door gets its own pin.<br><br>Recent drops will show here.'); return; }
     var html='<div class="section-label">Recent drops</div><ul class="list">';
     r.forEach(function(it){ html+=rowHTML(it.t1,it.t2,'★'); });
     html+='</ul>';
@@ -225,9 +250,21 @@
     var t=term.toUpperCase().replace(/\s+/g,' ').trim();
     var p;
     if(FULL_PC.test(t)){
-      showLoading('Looking up '+t+'…');
-      p=getJSON('/postcodes/'+encodeURIComponent(t.replace(/\s/g,''))).then(function(j){
-        return j.result ? [pcItem(j.result)] : [];
+      var pc=normPc(t), d=outcodeOf(pc);
+      showLoading('Looking up '+pc+'…');
+      p=coveredReady.then(function(){
+        if(isCovered(d)){
+          return loadDistrict(d).then(function(data){
+            var pts=data&&data[pc];
+            if(pts&&pts.length){
+              return [{doors:true, pc:pc, pts:pts, t1:pc,
+                       t2:pts.length+' exact door pin'+(pts.length>1?'s':'')+' — tap to map',
+                       lat:pts[0][0], lon:pts[0][1]}];
+            }
+            return getJSON('/postcodes/'+encodeURIComponent(pc.replace(/\s/g,''))).then(function(j){ return j.result?[pcItem(j.result)]:[]; });
+          });
+        }
+        return getJSON('/postcodes/'+encodeURIComponent(pc.replace(/\s/g,''))).then(function(j){ return j.result?[pcItem(j.result)]:[]; });
       });
     } else if(PART_PC.test(t)){
       showLoading('Finding postcodes starting “'+t+'”…');
@@ -264,8 +301,8 @@
     results.innerHTML=html;
     var lis=results.querySelectorAll('li.item');
     lis.forEach(function(li,i){
-      li.onclick=function(){ openDetail(items[i]); };
-      li.onkeydown=keyActivate(function(){ openDetail(items[i]); });
+      li.onclick=function(){ var it=items[i]; it.doors?openDoors(it.pc,it.pts):openDetail(it); };
+      li.onkeydown=keyActivate(function(){ var it=items[i]; it.doors?openDoors(it.pc,it.pts):openDetail(it); });
     });
   }
 
@@ -274,19 +311,63 @@
     addRecent(it);
     document.getElementById('dAddr').textContent=it.t1;
     document.getElementById('dCoords').textContent=it.lat.toFixed(6)+', '+it.lon.toFixed(6)+(it.t2?'  ·  '+it.t2:'');
-    var ll=it.lat+','+it.lon;
-    document.getElementById('navApple').href='https://maps.apple.com/?daddr='+ll+'&dirflg=d';
-    document.getElementById('navGoogle').href='https://www.google.com/maps/dir/?api=1&destination='+ll+'&travelmode=driving';
-    document.getElementById('osmLink').href='https://www.openstreetmap.org/?mlat='+it.lat+'&mlon='+it.lon+'#map=18/'+it.lat+'/'+it.lon;
-    var cb=document.getElementById('copyBtn');
-    cb.onclick=function(){
-      var t=it.lat.toFixed(6)+', '+it.lon.toFixed(6);
-      if(navigator.clipboard){ navigator.clipboard.writeText(t).then(function(){ flash(cb,'Copied ✓'); },function(){}); }
-    };
+    currentPc=null;
+    setNav(it.lat,it.lon);
     sheet.classList.add('open'); sheet.setAttribute('aria-hidden','false');
     setTimeout(function(){ drawMap(it.lat,it.lon); },30);
   }
   function flash(btn,msg){ var old=btn.textContent; btn.textContent=msg; setTimeout(function(){ btn.textContent=old; },1200); }
+
+  // Point the navigation buttons + copy at one coordinate (shared by single pins and door dots)
+  function setNav(lat,lon){
+    var ll=lat+','+lon;
+    document.getElementById('navApple').href='https://maps.apple.com/?daddr='+ll+'&dirflg=d';
+    document.getElementById('navGoogle').href='https://www.google.com/maps/dir/?api=1&destination='+ll+'&travelmode=driving';
+    document.getElementById('osmLink').href='https://www.openstreetmap.org/?mlat='+lat+'&mlon='+lon+'#map=18/'+lat+'/'+lon;
+    var cb=document.getElementById('copyBtn');
+    cb.onclick=function(){
+      var t=lat.toFixed(6)+', '+lon.toFixed(6);
+      if(navigator.clipboard){ navigator.clipboard.writeText(t).then(function(){ flash(cb,'Copied ✓'); },function(){}); }
+    };
+  }
+
+  // ---- door cluster: every property in a covered postcode ----
+  function openDoors(pc,pts){
+    currentPc=pc;
+    document.getElementById('dAddr').textContent=pc;
+    document.getElementById('dCoords').textContent=pts.length+' propert'+(pts.length>1?'ies':'y')+' here — tap a pin to pick the door';
+    var clat=0,clon=0; pts.forEach(function(p){ clat+=p[0]; clon+=p[1]; }); clat/=pts.length; clon/=pts.length;
+    setNav(clat,clon);
+    sheet.classList.add('open'); sheet.setAttribute('aria-hidden','false');
+    setTimeout(function(){ drawCluster(pts); },30);
+  }
+  function selectDot(lat,lon){
+    document.getElementById('dCoords').textContent=lat.toFixed(6)+', '+lon.toFixed(6)+(currentPc?'  ·  '+currentPc:'');
+    setNav(lat,lon);
+    addRecent({lat:lat,lon:lon,t1:(currentPc||'Drop'),t2:'exact door'});
+  }
+  function drawCluster(pts){
+    if(typeof L==='undefined'){ document.getElementById('map').innerHTML='<div class="empty" style="padding-top:60px">Map needs a connection — navigation still works above.</div>'; return; }
+    try{
+      if(!map){
+        map=L.map('map',{zoomControl:true,attributionControl:true}).setView([pts[0][0],pts[0][1]],17);
+        L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap'}).addTo(map);
+      }
+      if(marker){ map.removeLayer(marker); marker=null; }
+      if(clusterLayer){ map.removeLayer(clusterLayer); }
+      clusterLayer=L.layerGroup();
+      var latlngs=[];
+      pts.forEach(function(pt){
+        var m=L.circleMarker([pt[0],pt[1]],{radius:7,color:'#ff8a00',weight:2,fillColor:'#ff8a00',fillOpacity:.85});
+        m.on('click',function(){ selectDot(pt[0],pt[1]); });
+        m.addTo(clusterLayer); latlngs.push([pt[0],pt[1]]);
+      });
+      clusterLayer.addTo(map);
+      if(latlngs.length>1){ map.fitBounds(latlngs,{padding:[30,30],maxZoom:18}); }
+      else { map.setView(latlngs[0],18); }
+      setTimeout(function(){ map.invalidateSize(); },60);
+    }catch(e){}
+  }
 
   function drawMap(lat,lon){
     if(typeof L==='undefined'){ document.getElementById('map').innerHTML='<div class="empty" style="padding-top:60px">Map needs a connection — navigation still works above.</div>'; return; }
@@ -295,6 +376,7 @@
         map=L.map('map',{zoomControl:true,attributionControl:true}).setView([lat,lon],18);
         L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap'}).addTo(map);
       } else { map.setView([lat,lon],18); }
+      if(clusterLayer){ map.removeLayer(clusterLayer); clusterLayer=null; }
       if(marker) map.removeLayer(marker);
       marker=L.marker([lat,lon]).addTo(map);
       setTimeout(function(){ map.invalidateSize(); },60);
