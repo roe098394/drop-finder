@@ -1,0 +1,308 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Drop Finder</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css" integrity="sha512-xwE/Az9zrjBIphAcBb3F6JVqxf46+CDLwfLMHloNu6KEQCAWi6HcDUbeOfBIptF7tcCzusKFjFw2yuvEpDL9wQ==" crossorigin="anonymous" referrerpolicy="no-referrer">
+<style>
+  :root{
+    /* field-tool palette: slate base, hi-vis amber signal accent */
+    --bg:#f4f5f7; --panel:#ffffff; --panel-2:#eef0f3; --ink:#1a1d23; --ink-soft:#5b6472;
+    --line:#d8dce2; --accent:#ff8a00; --accent-ink:#2a1c00; --good:#1f9d57; --pin:#e23b2e;
+    --shadow:0 2px 10px rgba(20,25,35,.08);
+    --font-ui:"Barlow Semi Condensed",system-ui,-apple-system,"Segoe UI",sans-serif;
+    --font-body:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+    /* layout: fixed search header, scrolling results, full-screen map sheet on tap */
+  }
+  @media (prefers-color-scheme: dark){ :root:not([data-theme="light"]){
+    --bg:#11141a; --panel:#1a1e26; --panel-2:#222833; --ink:#eef1f5; --ink-soft:#9aa5b4;
+    --line:#2c333f; --accent:#ffa02e; --accent-ink:#201400; --good:#35c072; --pin:#ff5a4d;
+    --shadow:0 2px 14px rgba(0,0,0,.4); color-scheme:dark;
+  }}
+  :root[data-theme="dark"]{
+    --bg:#11141a; --panel:#1a1e26; --panel-2:#222833; --ink:#eef1f5; --ink-soft:#9aa5b4;
+    --line:#2c333f; --accent:#ffa02e; --accent-ink:#201400; --good:#35c072; --pin:#ff5a4d;
+    --shadow:0 2px 14px rgba(0,0,0,.4); color-scheme:dark;
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%}
+  body{
+    margin:0; background:var(--bg); color:var(--ink); font-family:var(--font-body);
+    display:flex; flex-direction:column;
+    padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  }
+  header{
+    position:sticky; top:0; z-index:500; background:var(--panel);
+    border-bottom:1px solid var(--line); box-shadow:var(--shadow);
+    padding:12px 14px 10px;
+  }
+  .brand{display:flex; align-items:center; gap:9px; margin-bottom:10px}
+  .brand .dot{width:22px;height:22px;border-radius:50%;background:var(--accent);
+    display:grid;place-items:center;color:var(--accent-ink);font-weight:800;flex:none}
+  .brand h1{font-family:var(--font-ui);font-size:19px;letter-spacing:.3px;margin:0;font-weight:700}
+  .brand span{color:var(--ink-soft);font-size:12px;margin-left:auto;font-weight:600}
+  .searchrow{display:flex;gap:8px}
+  #q{
+    flex:1; min-width:0; font-size:17px; padding:14px 14px; border-radius:12px;
+    border:1.5px solid var(--line); background:var(--panel-2); color:var(--ink);
+    font-family:var(--font-body); -webkit-appearance:none;
+  }
+  #q:focus{outline:none;border-color:var(--accent)}
+  .clearbtn{font-family:var(--font-ui);font-weight:700;font-size:14px;border:1.5px solid var(--line);
+    background:var(--panel-2);color:var(--ink);border-radius:12px;padding:0 15px;cursor:pointer;flex:none}
+  .hint{font-size:12px;color:var(--ink-soft);margin:8px 2px 0}
+  main{flex:1; overflow-y:auto; -webkit-overflow-scrolling:touch}
+  .section-label{font-family:var(--font-ui);font-weight:700;font-size:12px;letter-spacing:.8px;
+    text-transform:uppercase;color:var(--ink-soft);padding:14px 16px 6px}
+  ul.list{list-style:none;margin:0;padding:0}
+  li.item{
+    padding:13px 16px; border-bottom:1px solid var(--line); cursor:pointer;
+    display:flex;gap:12px;align-items:flex-start;
+  }
+  li.item:active{background:var(--panel-2)}
+  .item .mk{width:26px;height:26px;border-radius:7px;flex:none;display:grid;place-items:center;
+    background:var(--panel-2);color:var(--accent);font-size:15px;margin-top:1px}
+  .item .main{min-width:0;flex:1}
+  .item .t1{font-weight:600;font-size:15.5px;line-height:1.25;word-wrap:break-word}
+  .item .t2{color:var(--ink-soft);font-size:12.5px;margin-top:2px}
+  .item .dist{font-family:var(--font-ui);font-weight:700;font-size:12px;color:var(--good);
+    white-space:nowrap;margin-top:2px}
+  .empty,.loading{padding:30px 20px;text-align:center;color:var(--ink-soft);font-size:14px;line-height:1.5}
+  .spin{display:inline-block;width:18px;height:18px;border:2.5px solid var(--line);
+    border-top-color:var(--accent);border-radius:50%;animation:sp .7s linear infinite;vertical-align:-3px;margin-right:8px}
+  @keyframes sp{to{transform:rotate(360deg)}}
+  @media (prefers-reduced-motion: reduce){.spin{animation:none}}
+
+  /* detail sheet */
+  #sheet{position:fixed;inset:0;z-index:900;background:var(--bg);display:none;flex-direction:column;
+    padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+  #sheet.open{display:flex}
+  .sheet-head{padding:12px 14px;border-bottom:1px solid var(--line);background:var(--panel);
+    display:flex;align-items:center;gap:10px}
+  .sheet-head .back{font-family:var(--font-ui);font-weight:700;font-size:14px;background:none;border:none;
+    color:var(--accent);cursor:pointer;padding:6px 2px}
+  #map{flex:1;min-height:180px;background:var(--panel-2)}
+  .sheet-body{background:var(--panel);border-top:1px solid var(--line);padding:14px 16px 18px}
+  .addr{font-size:17px;font-weight:600;line-height:1.3}
+  .coords{font-family:ui-monospace,Menlo,monospace;font-size:12.5px;color:var(--ink-soft);margin-top:6px}
+  .navrow{display:flex;gap:10px;margin-top:14px}
+  .nav{flex:1;text-align:center;text-decoration:none;font-family:var(--font-ui);font-weight:800;
+    font-size:16px;padding:15px 10px;border-radius:13px}
+  .nav.apple{background:var(--accent);color:var(--accent-ink)}
+  .nav.google{background:var(--panel-2);color:var(--ink);border:1.5px solid var(--line)}
+  .subrow{display:flex;gap:10px;margin-top:10px}
+  .sub{flex:1;text-align:center;font-family:var(--font-ui);font-weight:700;font-size:13px;
+    padding:11px;border-radius:11px;background:var(--panel-2);color:var(--ink);border:1.5px solid var(--line);cursor:pointer;text-decoration:none}
+  .focusable:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <div class="dot">◎</div>
+    <h1>Drop Finder</h1>
+    <span>UK addresses</span>
+  </div>
+  <div class="searchrow">
+    <input id="q" class="focusable" type="search" inputmode="search" autocomplete="off"
+      autocapitalize="characters" spellcheck="false"
+      placeholder="Postcode or address — e.g. NE1 1AA">
+    <button id="clearBtn" class="clearbtn focusable" title="Clear">✕</button>
+  </div>
+  <div class="hint" id="hint">Type a postcode to list every address, then tap one for its exact pin.</div>
+</header>
+
+<main>
+  <div id="results"></div>
+</main>
+
+<section id="sheet" aria-hidden="true">
+  <div class="sheet-head">
+    <button class="back focusable" id="backBtn">‹ Back</button>
+    <strong style="font-family:var(--font-ui);font-size:15px">Location</strong>
+  </div>
+  <div id="map"></div>
+  <div class="sheet-body">
+    <div class="addr" id="dAddr"></div>
+    <div class="coords" id="dCoords"></div>
+    <div class="navrow">
+      <a class="nav apple focusable" id="navApple" href="#">Apple Maps</a>
+      <a class="nav google focusable" id="navGoogle" href="#">Google Maps</a>
+    </div>
+    <div class="subrow">
+      <button class="sub focusable" id="copyBtn">Copy coords</button>
+      <a class="sub focusable" id="osmLink" href="#" target="_blank" rel="noopener">Open in OSM</a>
+    </div>
+  </div>
+</section>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js" integrity="sha512-BwHfrr4c9kmRkLw6iXFdzcdWV/PGkVgiIyIWLLlTSXzWQzxuSg4DiQUCpauz/EWjgk5TYQqX/kvn9pG1NpYfg==" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+<script>
+(function(){
+  "use strict";
+  // --- your getAddress.io key (private to this copy) ---
+  var API_KEY = "dtoken_d9pvs2eTm2kKFtaWBrkQI1Tu";
+  var AC = "https://api.getAddress.io/autocomplete/";
+  var GET = "https://api.getAddress.io/get/";
+
+  var q = document.getElementById('q');
+  var results = document.getElementById('results');
+  var hint = document.getElementById('hint');
+  var sheet = document.getElementById('sheet');
+  var map = null, marker = null;
+  var lastReqId = 0;
+  var debounceTimer = null;
+  var RECENTS_KEY = 'dropfinder.recents.v2';
+
+  function esc(s){ return (s||'').replace(/[&<>"]/g,function(c){
+    return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]; }); }
+
+  function showLoading(msg){ results.innerHTML='<div class="loading"><span class="spin"></span>'+esc(msg||'Searching…')+'</div>'; }
+  function showEmpty(msg){ results.innerHTML='<div class="empty">'+msg+'</div>'; }
+
+  // ---- recents (have coords already, no API needed) ----
+  function getRecents(){ try{ return JSON.parse(localStorage.getItem(RECENTS_KEY)||'[]'); }catch(e){ return []; } }
+  function addRecent(it){
+    try{
+      var r=getRecents().filter(function(x){ return !(Math.abs(x.lat-it.lat)<1e-6 && Math.abs(x.lon-it.lon)<1e-6); });
+      r.unshift({lat:it.lat,lon:it.lon,t1:it.t1,t2:it.t2});
+      localStorage.setItem(RECENTS_KEY, JSON.stringify(r.slice(0,15)));
+    }catch(e){}
+  }
+  function renderRecents(){
+    var r=getRecents();
+    if(!r.length){ showEmpty('Type a postcode (e.g. <b>NE1 1AA</b>) to list every address there,<br>then tap one for its exact pin and a drive-there button.<br><br>Recent drops will show here.'); return; }
+    var html='<div class="section-label">Recent drops</div><ul class="list">';
+    r.forEach(function(it){ html+=rowHTML(it.t1,it.t2,'★'); });
+    html+='</ul>';
+    results.innerHTML=html;
+    var lis=results.querySelectorAll('li.item');
+    lis.forEach(function(li,i){ li.onclick=function(){ openDetail(r[i]); }; li.onkeydown=keyActivate(function(){ openDetail(r[i]); }); });
+  }
+
+  function rowHTML(t1,t2,mk){
+    return '<li class="item" tabindex="0"><div class="mk">'+(mk||'◉')+'</div>'+
+      '<div class="main"><div class="t1">'+esc(t1)+'</div>'+
+      (t2?'<div class="t2">'+esc(t2)+'</div>':'')+'</div></li>';
+  }
+  function keyActivate(fn){ return function(e){ if(e.key==='Enter'||e.key===' '){ e.preventDefault(); fn(); } }; }
+
+  // ---- getAddress.io ----
+  function autocomplete(term){
+    var reqId=++lastReqId;
+    showLoading('Finding addresses for “'+esc(term)+'”…');
+    fetch(AC+encodeURIComponent(term)+'?api-key='+API_KEY+'&top=6').then(function(r){
+      if(r.status===401||r.status===403) throw new Error('key');
+      if(r.status===429) throw new Error('rate');
+      if(!r.ok) throw new Error('http'+r.status);
+      return r.json();
+    }).then(function(j){
+      if(reqId!==lastReqId) return;
+      var sugg=(j&&j.suggestions)||[];
+      if(!sugg.length){ showEmpty('No addresses found for “'+esc(term)+'”.<br>Check the postcode, or type more of the address.'); return; }
+      renderSuggestions(sugg);
+    }).catch(function(err){
+      if(reqId!==lastReqId) return;
+      if(err.message==='key'){ showEmpty('The address key was rejected. Tell Claude so it can check the key.'); }
+      else if(err.message==='rate'){ showEmpty('Too many searches at once — wait a few seconds and try again.'); }
+      else { showEmpty('Could not reach the address service. Check your signal and try again.'); }
+    });
+  }
+
+  function renderSuggestions(sugg){
+    var html='<div class="section-label">'+sugg.length+' address'+(sugg.length>1?'es':'')+' — tap for exact pin</div><ul class="list">';
+    sugg.forEach(function(s){
+      var parts=(s.address||'').split(',');
+      var t1=parts.shift().trim();
+      var t2=parts.join(',').trim();
+      html+=rowHTML(t1,t2,'◉');
+    });
+    html+='</ul>';
+    results.innerHTML=html;
+    var lis=results.querySelectorAll('li.item');
+    lis.forEach(function(li,i){
+      li.onclick=function(){ pickSuggestion(sugg[i]); };
+      li.onkeydown=keyActivate(function(){ pickSuggestion(sugg[i]); });
+    });
+  }
+
+  function pickSuggestion(s){
+    var reqId=++lastReqId;
+    showLoading('Getting exact location…');
+    fetch(GET+encodeURIComponent(s.id)+'?api-key='+API_KEY).then(function(r){
+      if(!r.ok) throw new Error('http'+r.status);
+      return r.json();
+    }).then(function(j){
+      if(reqId!==lastReqId) return;
+      var lat=parseFloat(j.latitude), lon=parseFloat(j.longitude);
+      if(!isFinite(lat)||!isFinite(lon)){ showEmpty('That address has no map point on record. Try the one next door, or the postcode.'); return; }
+      var fa=(j.formatted_address||[]).filter(Boolean);
+      var line=fa.length?fa[0]:(s.address||'').split(',')[0];
+      var rest=fa.length?fa.slice(1).filter(Boolean).join(', '):'';
+      openDetail({lat:lat, lon:lon, t1:line, t2:rest||j.postcode||''});
+      // return to the list behind the sheet
+      renderLast(s);
+    }).catch(function(){
+      if(reqId!==lastReqId) return;
+      showEmpty('Could not fetch that location. Try again, or pick another address.');
+    });
+  }
+  var lastSuggList=null;
+  function renderLast(){ /* keep current results as-is */ }
+
+  // ---- detail sheet ----
+  function openDetail(it){
+    addRecent(it);
+    document.getElementById('dAddr').textContent=it.t1;
+    document.getElementById('dCoords').textContent=it.lat.toFixed(6)+', '+it.lon.toFixed(6)+(it.t2?'  ·  '+it.t2:'');
+    var ll=it.lat+','+it.lon;
+    document.getElementById('navApple').href='https://maps.apple.com/?daddr='+ll+'&dirflg=d';
+    document.getElementById('navGoogle').href='https://www.google.com/maps/dir/?api=1&destination='+ll+'&travelmode=driving';
+    document.getElementById('osmLink').href='https://www.openstreetmap.org/?mlat='+it.lat+'&mlon='+it.lon+'#map=18/'+it.lat+'/'+it.lon;
+    var cb=document.getElementById('copyBtn');
+    cb.onclick=function(){
+      var t=it.lat.toFixed(6)+', '+it.lon.toFixed(6);
+      if(navigator.clipboard){ navigator.clipboard.writeText(t).then(function(){ flash(cb,'Copied ✓'); },function(){}); }
+    };
+    sheet.classList.add('open'); sheet.setAttribute('aria-hidden','false');
+    setTimeout(function(){ drawMap(it.lat,it.lon); },30);
+  }
+  function flash(btn,msg){ var old=btn.textContent; btn.textContent=msg; setTimeout(function(){ btn.textContent=old; },1200); }
+
+  function drawMap(lat,lon){
+    if(typeof L==='undefined'){ document.getElementById('map').innerHTML='<div class="empty" style="padding-top:60px">Map needs a connection — navigation still works above.</div>'; return; }
+    try{
+      if(!map){
+        map=L.map('map',{zoomControl:true,attributionControl:true}).setView([lat,lon],18);
+        L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap'}).addTo(map);
+      } else { map.setView([lat,lon],18); }
+      if(marker) map.removeLayer(marker);
+      marker=L.marker([lat,lon]).addTo(map);
+      setTimeout(function(){ map.invalidateSize(); },60);
+    }catch(e){}
+  }
+
+  document.getElementById('backBtn').onclick=function(){
+    sheet.classList.remove('open'); sheet.setAttribute('aria-hidden','true');
+  };
+
+  // ---- input ----
+  function run(text){
+    if(!text||text.length<3){ renderRecents(); return; }
+    autocomplete(text);
+  }
+  q.addEventListener('input',function(){
+    var text=q.value.trim();
+    clearTimeout(debounceTimer);
+    if(text.length<3){ renderRecents(); return; }
+    debounceTimer=setTimeout(function(){ run(text); }, 350);
+  });
+  q.addEventListener('keydown',function(e){ if(e.key==='Enter'){ clearTimeout(debounceTimer); run(q.value.trim()); q.blur(); }});
+  document.getElementById('clearBtn').onclick=function(){ q.value=''; q.focus(); renderRecents(); };
+
+  renderRecents();
+})();
+</script>
+</body>
+</html>
