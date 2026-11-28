@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Drop Finder</title>
-<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css" integrity="sha512-xwE/Az9zrjBIphAcBb3F6JVqxf46+CDLwfLMHloNu6KEQCAWi6HcDUbeOfBIptF7tcCzusKFjFw2yuvEpDL9wQ==" crossorigin="anonymous" referrerpolicy="no-referrer">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css" integrity="sha512-h9FcoyWjHcOcmEVkxOfTLnmZFWIH0iZhZT1H2TbOq55xssQGEJHEaIm+PgoUaZbRvQTNTluNOEfb1ZRy6D3BOw==" crossorigin="anonymous" referrerpolicy="no-referrer">
 <style>
   :root{
     /* field-tool palette: slate base, hi-vis amber signal accent */
@@ -102,15 +102,15 @@
   <div class="brand">
     <div class="dot">◎</div>
     <h1>Drop Finder</h1>
-    <span>UK addresses</span>
+    <span>UK postcodes</span>
   </div>
   <div class="searchrow">
     <input id="q" class="focusable" type="search" inputmode="search" autocomplete="off"
       autocapitalize="characters" spellcheck="false"
-      placeholder="Postcode or address — e.g. NE1 1AA">
+      placeholder="Postcode or town — e.g. NE12 9QL">
     <button id="clearBtn" class="clearbtn focusable" title="Clear">✕</button>
   </div>
-  <div class="hint" id="hint">Type a postcode to list every address, then tap one for its exact pin.</div>
+  <div class="hint" id="hint">Type a postcode or town, then tap a result for its pin (postcode centre).</div>
 </header>
 
 <main>
@@ -137,14 +137,16 @@
   </div>
 </section>
 
-<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js" integrity="sha512-BwHfrr4c9kmRkLw6iXFdzcdWV/PGkVgiIyIWLLlTSXzWQzxuSg4DiQUCpauz/EWjgk5TYQqX/kvn9pG1NpYfg==" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js" integrity="sha512-puJW3E/qXDqYp9IfhAI54BJEaWIfloJ7JWs7OeD5i6ruC9JZL1gERT1wjtwXFlh7CjE7ZJ+/vcRZRkIYIb6p4g==" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
 <script>
 (function(){
   "use strict";
-  // --- your getAddress.io key (private to this copy) ---
-  var API_KEY = "dtoken_d9pvs2eTm2kKFtaWBrkQI1Tu";
-  var AC = "https://api.getAddress.io/autocomplete/";
-  var GET = "https://api.getAddress.io/get/";
+  // --- postcodes.io: free UK postcode + place data, no key needed ---
+  var API = "https://api.postcodes.io";
+  // Full UK postcode, with or without the space (e.g. NE12 9QL / NE129QL)
+  var FULL_PC = /^[A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2}$/i;
+  // Start of a postcode (outcode, maybe part of the incode), e.g. NE12 / NE12 9
+  var PART_PC = /^[A-Z]{1,2}\d[A-Z\d]?(\s*\d[A-Z]{0,1})?$/i;
 
   var q = document.getElementById('q');
   var results = document.getElementById('results');
@@ -172,7 +174,7 @@
   }
   function renderRecents(){
     var r=getRecents();
-    if(!r.length){ showEmpty('Type a postcode (e.g. <b>NE1 1AA</b>) to list every address there,<br>then tap one for its exact pin and a drive-there button.<br><br>Recent drops will show here.'); return; }
+    if(!r.length){ showEmpty('Type a postcode (e.g. <b>NE12 9QL</b>) or a town,<br>then tap a result for its pin and a drive-there button.<br>Pins mark the centre of the postcode.<br><br>Recent drops will show here.'); return; }
     var html='<div class="section-label">Recent drops</div><ul class="list">';
     r.forEach(function(it){ html+=rowHTML(it.t1,it.t2,'★'); });
     html+='</ul>';
@@ -188,13 +190,13 @@
   }
   function keyActivate(fn){ return function(e){ if(e.key==='Enter'||e.key===' '){ e.preventDefault(); fn(); } }; }
 
-  // ---- getAddress.io ----
+  // ---- postcodes.io ----
   // Parse a response; on any non-200, throw an Error carrying the real status + API message.
   function apiJSON(r){
     if(r.status===200) return r.json();
     return r.text().then(function(body){
       var msg='';
-      try{ var p=JSON.parse(body); msg=p.detail||p.Message||p.message||p.title||''; }catch(e){ msg=body; }
+      try{ var p=JSON.parse(body); msg=p.error||p.detail||p.message||p.title||''; }catch(e){ msg=body; }
       var err=new Error((msg||r.statusText||'').toString().slice(0,300));
       err.status=r.status;
       throw err;
@@ -206,57 +208,66 @@
     showEmpty('<b>'+esc(head)+'</b><br>'+detail);
   }
 
-  function autocomplete(term){
+  function getJSON(path){ return fetch(API+path).then(apiJSON); }
+
+  // postcode record -> list item (coords already included, so tapping needs no extra request)
+  function pcItem(p){
+    var area=[p.admin_ward, p.admin_district].filter(Boolean).join(', ');
+    return {lat:p.latitude, lon:p.longitude, t1:p.postcode, t2:area};
+  }
+  function placeItem(p){
+    var area=[p.district_borough||p.county_unitary, p.outcode].filter(Boolean).join(', ');
+    return {lat:p.latitude, lon:p.longitude, t1:p.name_1, t2:(p.local_type?p.local_type+' · ':'')+area};
+  }
+
+  function search(term){
     var reqId=++lastReqId;
-    showLoading('Finding addresses for “'+esc(term)+'”…');
-    fetch(AC+encodeURIComponent(term)+'?api-key='+API_KEY+'&top=6').then(apiJSON).then(function(j){
+    var t=term.toUpperCase().replace(/\s+/g,' ').trim();
+    var p;
+    if(FULL_PC.test(t)){
+      showLoading('Looking up '+t+'…');
+      p=getJSON('/postcodes/'+encodeURIComponent(t.replace(/\s/g,''))).then(function(j){
+        return j.result ? [pcItem(j.result)] : [];
+      });
+    } else if(PART_PC.test(t)){
+      showLoading('Finding postcodes starting “'+t+'”…');
+      p=getJSON('/postcodes/'+encodeURIComponent(t)+'/autocomplete?limit=10').then(function(j){
+        var list=j.result||[];
+        if(!list.length) return [];
+        // one bulk request gets coordinates for every suggestion
+        return fetch(API+'/postcodes',{method:'POST',headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({postcodes:list})}).then(apiJSON).then(function(b){
+          return (b.result||[]).filter(function(x){ return x.result; }).map(function(x){ return pcItem(x.result); });
+        });
+      });
+    } else {
+      showLoading('Finding places called “'+term+'”…');
+      p=getJSON('/places?q='+encodeURIComponent(term)+'&limit=10').then(function(j){
+        return (j.result||[]).map(placeItem);
+      });
+    }
+    p.then(function(items){
       if(reqId!==lastReqId) return;
-      var sugg=(j&&j.suggestions)||[];
-      if(!sugg.length){ showEmpty('No addresses found for “'+esc(term)+'”.<br>Check the postcode, or type more of the address.'); return; }
-      renderSuggestions(sugg);
+      items=items.filter(function(it){ return isFinite(it.lat)&&isFinite(it.lon); });
+      if(!items.length){ showEmpty('No postcodes or places found for “'+esc(term)+'”.<br>Check the postcode, or type a town or street area.'); return; }
+      renderItems(items);
     }).catch(function(err){
       if(reqId!==lastReqId) return;
       showApiError(err);
     });
   }
 
-  function renderSuggestions(sugg){
-    var html='<div class="section-label">'+sugg.length+' address'+(sugg.length>1?'es':'')+' — tap for exact pin</div><ul class="list">';
-    sugg.forEach(function(s){
-      var parts=(s.address||'').split(',');
-      var t1=parts.shift().trim();
-      var t2=parts.join(',').trim();
-      html+=rowHTML(t1,t2,'◉');
-    });
+  function renderItems(items){
+    var html='<div class="section-label">'+items.length+' result'+(items.length>1?'s':'')+' — tap for the pin</div><ul class="list">';
+    items.forEach(function(it){ html+=rowHTML(it.t1,it.t2,'◉'); });
     html+='</ul>';
     results.innerHTML=html;
     var lis=results.querySelectorAll('li.item');
     lis.forEach(function(li,i){
-      li.onclick=function(){ pickSuggestion(sugg[i]); };
-      li.onkeydown=keyActivate(function(){ pickSuggestion(sugg[i]); });
+      li.onclick=function(){ openDetail(items[i]); };
+      li.onkeydown=keyActivate(function(){ openDetail(items[i]); });
     });
   }
-
-  function pickSuggestion(s){
-    var reqId=++lastReqId;
-    showLoading('Getting exact location…');
-    fetch(GET+encodeURIComponent(s.id)+'?api-key='+API_KEY).then(apiJSON).then(function(j){
-      if(reqId!==lastReqId) return;
-      var lat=parseFloat(j.latitude), lon=parseFloat(j.longitude);
-      if(!isFinite(lat)||!isFinite(lon)){ showEmpty('That address has no map point on record. Try the one next door, or the postcode.'); return; }
-      var fa=(j.formatted_address||[]).filter(Boolean);
-      var line=fa.length?fa[0]:(s.address||'').split(',')[0];
-      var rest=fa.length?fa.slice(1).filter(Boolean).join(', '):'';
-      openDetail({lat:lat, lon:lon, t1:line, t2:rest||j.postcode||''});
-      // return to the list behind the sheet
-      renderLast(s);
-    }).catch(function(err){
-      if(reqId!==lastReqId) return;
-      showApiError(err);
-    });
-  }
-  var lastSuggList=null;
-  function renderLast(){ /* keep current results as-is */ }
 
   // ---- detail sheet ----
   function openDetail(it){
@@ -297,7 +308,7 @@
   // ---- input ----
   function run(text){
     if(!text||text.length<3){ renderRecents(); return; }
-    autocomplete(text);
+    search(text);
   }
   q.addEventListener('input',function(){
     var text=q.value.trim();
