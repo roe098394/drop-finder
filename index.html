@@ -166,6 +166,10 @@
   var debounceTimer = null;
   var RECENTS_KEY = 'dropfinder.recents.v2';
   var clusterLayer = null;   // Leaflet layer holding all door pins for a postcode
+  var clusterPts = null;     // [[lat,lon],...] for the shown postcode
+  var clusterMarkers = null; // circleMarker per point (parallel to clusterPts)
+  var selectedMarker = null; // currently highlighted pin
+  var doorsClick = null;     // map click handler used for "tap near a door"
   var currentPc = null;      // postcode whose doors are currently shown
 
   // ---- covered-area door data (OS Open UPRN + ONSUD, built offline, served as static JSON) ----
@@ -335,7 +339,7 @@
   function openDoors(pc,pts){
     currentPc=pc;
     document.getElementById('dAddr').textContent=pc;
-    document.getElementById('dCoords').textContent=pts.length+' propert'+(pts.length>1?'ies':'y')+' here — tap a pin to pick the door';
+    document.getElementById('dCoords').textContent=pts.length+' propert'+(pts.length>1?'ies':'y')+' here — tap a door to route to it';
     var clat=0,clon=0; pts.forEach(function(p){ clat+=p[0]; clon+=p[1]; }); clat/=pts.length; clon/=pts.length;
     setNav(clat,clon);
     sheet.classList.add('open'); sheet.setAttribute('aria-hidden','false');
@@ -346,23 +350,45 @@
     setNav(lat,lon);
     addRecent({lat:lat,lon:lon,t1:(currentPc||'Drop'),t2:'exact door'});
   }
+  function selectPin(pt,m){
+    if(selectedMarker && selectedMarker.setStyle){ selectedMarker.setStyle({radius:7,fillColor:'#ff8a00',color:'#ff8a00'}); }
+    if(m && m.setStyle){ m.setStyle({radius:11,fillColor:'#1769ff',color:'#0b3d91'}); if(m.bringToFront) m.bringToFront(); selectedMarker=m; }
+    selectDot(pt[0],pt[1]);
+  }
   function drawCluster(pts){
     if(typeof L==='undefined'){ document.getElementById('map').innerHTML='<div class="empty" style="padding-top:60px">Map needs a connection — navigation still works above.</div>'; return; }
     try{
       if(!map){
-        map=L.map('map',{zoomControl:true,attributionControl:true}).setView([pts[0][0],pts[0][1]],17);
+        map=L.map('map',{zoomControl:true,attributionControl:true,tap:false}).setView([pts[0][0],pts[0][1]],17);
         L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap'}).addTo(map);
       }
       if(marker){ map.removeLayer(marker); marker=null; }
       if(clusterLayer){ map.removeLayer(clusterLayer); }
+      if(doorsClick){ map.off('click',doorsClick); doorsClick=null; }
+      selectedMarker=null;
       clusterLayer=L.layerGroup();
+      clusterPts=pts; clusterMarkers=[];
       var latlngs=[];
       pts.forEach(function(pt){
         var m=L.circleMarker([pt[0],pt[1]],{radius:7,color:'#ff8a00',weight:2,fillColor:'#ff8a00',fillOpacity:.85});
-        m.on('click',function(){ selectDot(pt[0],pt[1]); });
-        m.addTo(clusterLayer); latlngs.push([pt[0],pt[1]]);
+        m.on('click',function(){ selectPin(pt,m); });
+        m.addTo(clusterLayer); clusterMarkers.push(m); latlngs.push([pt[0],pt[1]]);
       });
       clusterLayer.addTo(map);
+      // Tap anywhere near a door and we pick the closest pin — reliable on touch,
+      // where tapping a tiny 14px dot exactly does not fire its own click.
+      doorsClick=function(e){
+        if(!clusterPts||!clusterPts.length) return;
+        var cp=map.latLngToContainerPoint(e.latlng);
+        var bestI=-1,bestD=Infinity;
+        for(var i=0;i<clusterPts.length;i++){
+          var pp=map.latLngToContainerPoint(L.latLng(clusterPts[i][0],clusterPts[i][1]));
+          var d=cp.distanceTo(pp);
+          if(d<bestD){ bestD=d; bestI=i; }
+        }
+        if(bestI>=0 && bestD<=40){ selectPin(clusterPts[bestI],clusterMarkers[bestI]); }
+      };
+      map.on('click',doorsClick);
       if(latlngs.length>1){ map.fitBounds(latlngs,{padding:[30,30],maxZoom:18}); }
       else { map.setView(latlngs[0],18); }
       setTimeout(function(){ map.invalidateSize(); },60);
@@ -377,6 +403,8 @@
         L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap'}).addTo(map);
       } else { map.setView([lat,lon],18); }
       if(clusterLayer){ map.removeLayer(clusterLayer); clusterLayer=null; }
+      if(doorsClick){ map.off('click',doorsClick); doorsClick=null; }
+      clusterPts=null; clusterMarkers=null; selectedMarker=null;
       if(marker) map.removeLayer(marker);
       marker=L.marker([lat,lon]).addTo(map);
       setTimeout(function(){ map.invalidateSize(); },60);
